@@ -590,7 +590,8 @@ function restoreActiveSelections(context) {
                 }
             }
             const savedZone = localStorage.getItem(LS_KEY_ZONE);
-            if (savedZone) {
+            const _restPid = document.getElementById('projectSelect')?.value || '';
+            if (savedZone && projectUsesZones(_restPid)) {
                 selectedZone = savedZone;
                 zoneAnswered = true;
                 document.querySelectorAll('.zone-btn').forEach(btn => {
@@ -688,6 +689,26 @@ function skipZone() {
 function projectUsesZones(projectId) {
     const p = (projects || []).find(x => x.id === projectId);
     return !!(p && /children/i.test(p.name || ''));
+}
+
+// Per-driver history of the projects on his last few SAVED loads (newest last).
+function _projHistKey(name) { return 'ds_proj_hist_' + name; }
+function recordProjectForDriver(name, pid) {
+    if (!name || !pid) return;
+    try {
+        let h = JSON.parse(localStorage.getItem(_projHistKey(name)) || '[]');
+        if (!Array.isArray(h)) h = [];
+        h.push(pid);
+        localStorage.setItem(_projHistKey(name), JSON.stringify(h.slice(-3)));
+    } catch (e) {}
+}
+// The project to pre-select, or '' if he hasn't run one job twice in a row.
+function steadyProjectFor(name) {
+    try {
+        const h = JSON.parse(localStorage.getItem(_projHistKey(name)) || '[]');
+        if (Array.isArray(h) && h.length >= 2 && h[h.length - 1] === h[h.length - 2]) return h[h.length - 1];
+    } catch (e) {}
+    return '';
 }
 
 function onProjectChange() {
@@ -1089,8 +1110,11 @@ async function selectDriver(name) {
     // Pre-select the project this driver ran last time. Most drivers are on the
     // same job all week — this saves them a scroll and a tap on every load.
     // They can still change it; it's a default, not a lock.
+    // Dec 9: only when his LAST TWO saved loads were the same project. A one-off
+    // job (Alan's single NTTA load on 11/24) used to stick and send his next
+    // week of hospital loads to NTTA. One-off = no pre-select, driver picks.
     try {
-        const last = localStorage.getItem('ds_last_project_' + name);
+        const last = steadyProjectFor(name);
         const sel = document.getElementById('projectSelect');
         if (last && sel && !sel.value) {
             const exists = Array.prototype.some.call(sel.options, o => o.value === last);
@@ -2356,6 +2380,10 @@ async function confirmTicket() {
         auditHash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
     } catch (e) { console.error('Hash error:', e); }
 
+    // Zones belong to the hospital only. A zone left over from an earlier load
+    // must not ride along onto another job's ticket (11/30 NTTA tickets had zones).
+    var _pidForZone = isWalkinMode ? '' : (document.getElementById('projectSelect')?.value || '');
+    if (!isWalkinMode && !projectUsesZones(_pidForZone)) selectedZone = null;
     var zoneNote = selectedZone ? ' | Zone: ' + selectedZone : '';
 
     try {
@@ -2441,6 +2469,7 @@ async function confirmTicket() {
             throw new Error('Failed to insert ticket (no response body)');
         }
         const createdTicket = result[0];
+        if (!isWalkinMode) recordProjectForDriver(driverName, ticket.project_id);
 
         if (grossReading && grossReading.id) {
             try {
