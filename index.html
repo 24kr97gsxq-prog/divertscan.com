@@ -1990,11 +1990,11 @@ document.addEventListener('keydown', function(e){
      ============================================================ -->
 <script>
 const DS = {
-    VERSION: '7.51.12',
+    VERSION: '7.52.0',
     // STANDING RULE: bump VERSION and set BUILD to the deploy date on
     // EVERY change that ships. It renders in the header sub-line so
     // anyone can tell at a glance which build they are looking at.
-    BUILD: '2026-11-06',
+    BUILD: '2026-12-31',
 
     // Today's calendar date in Dallas, as YYYY-MM-DD.
     // new Date().toISOString() is UTC and rolls over at 7pm CDT / 6pm CST, so
@@ -2017,6 +2017,9 @@ const DS = {
         metal:    { name: 'Steel/Metal',    icon: '', color: '#6b7280', gwp: 1.850 },
         concrete: { name: 'Concrete',       icon: '', color: '#78716c', gwp: 0.130 },
         block:    { name: 'Block/Brick',    icon: '', color: '#a16207', gwp: 0.240 },
+        // v7.52.0 — sheetrock phase. On Children's Hospital it counts as LANDFILL
+        // (non_diverted in its project config); gwp 0 so it never adds CO2e anywhere.
+        gypsum:   { name: 'Sheetrock',      icon: '', color: '#7c3aed', gwp: 0 },
         landfill: { name: 'Landfill',       icon: '', color: 'var(--danger)', gwp: 0.520 }
     },
 
@@ -4079,10 +4082,10 @@ const DS = {
                 }
             }
             if (projectConfig) {
-                const mix = this._mixFromConfig(projectConfig);
+                const mix = this._mixFromConfig(projectConfig, ticketDate);
                 // Phase 2.7b: materials in non_diverted list count toward landfill, not diversion
                 // Example: Hayes plastic isn't recycled, so it shouldn't inflate diversion %
-                const nonDiverted = new Set(projectConfig.non_diverted || []);
+                const nonDiverted = this._nonDivertedOfCfg(projectConfig, ticketDate);  // v7.52.0: dated
                 let diversionPct = 0;
                 Object.keys(this.MATERIALS).forEach(k => {
                     const pct = mix[k] || 0;
@@ -4372,7 +4375,7 @@ const DS = {
         const t = this._scaleCurrentTicket;
         if (!t) return;
         const projOptions = (this.state.projects || []).map(p => `<option value="${p.id}"${p.id === t.project_id ? ' selected' : ''}>${p.name}</option>`).join('');
-        const MATS = [{key:'wood',name:'Wood'},{key:'occ',name:'OCC'},{key:'metal',name:'Metal'},{key:'plastic',name:'Plastic'},{key:'concrete',name:'Concrete'},{key:'block',name:'Block'},{key:'landfill',name:'Landfill'}];
+        const MATS = [{key:'wood',name:'Wood'},{key:'occ',name:'OCC'},{key:'metal',name:'Metal'},{key:'plastic',name:'Plastic'},{key:'concrete',name:'Concrete'},{key:'block',name:'Block'},{key:'gypsum',name:'Sheetrock'},{key:'landfill',name:'Landfill'}];  // v7.52.0: sheetrock added
         const matSliders = MATS.map(m => `<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><span style="width:70px;font-size:.65rem;color:var(--text-muted)">${m.name}</span><input type="range" id="ste_${m.key}" min="0" max="100" value="${t[m.key+'_pct']||0}" oninput="DS._updateScaleEditPct()" style="flex:1;-webkit-appearance:none;height:4px;background:var(--border);border-radius:2px"><span id="step_${m.key}" style="width:30px;text-align:right;font-family:var(--mono);font-weight:700;font-size:.65rem">${t[m.key+'_pct']||0}%</span></div>`).join('');
 
         const html = `<div style="font-size:1rem;font-weight:800;margin-bottom:12px">Edit ${t.ticket_number || ''}</div>
@@ -4402,7 +4405,7 @@ const DS = {
     },
 
     _updateScaleEditPct() {
-        const keys = ['wood','occ','metal','plastic','concrete','block','landfill'];
+        const keys = ['wood','occ','metal','plastic','concrete','block','gypsum','landfill'];  // v7.52.0: gypsum
         let total = 0;
         keys.forEach(k => { const s = document.getElementById('ste_' + k); if (s) { const v = parseInt(s.value); document.getElementById('step_' + k).textContent = v + '%'; total += v; }});
         const el = document.getElementById('stePctTotal');
@@ -4419,13 +4422,17 @@ const DS = {
         if (!gross && !tare && (+t.net_tons || 0) > 0) {   // v7.51.7: keep tons on file, weights blank
             netTons = +t.net_tons; net = Math.round(netTons * 2000); gross = null; tare = null;
         }
-        const keys = ['wood','occ','metal','plastic','concrete','block','landfill'];
+        const keys = ['wood','occ','metal','plastic','concrete','block','gypsum','landfill'];  // v7.52.0: gypsum
         const mats = {}; let totalPct = 0;
         const GWP = {wood:.310,occ:.940,metal:1.850,plastic:3.100,concrete:.130,block:.240};
         let co2e = 0;
         keys.forEach(k => { const pct = parseInt(document.getElementById('ste_' + k).value) || 0; mats[k + '_pct'] = pct; mats[k + '_tons'] = parseFloat((netTons * pct / 100).toFixed(4)); totalPct += pct; if (k !== 'landfill' && GWP[k]) co2e += mats[k + '_tons'] * GWP[k]; });
         if (totalPct !== 100 && net > 0) { alert('Material percentages must total 100% (currently ' + totalPct + '%)'); return; }
-        const divPct = 100 - (mats.landfill_pct || 0);
+        // v7.52.0 — non-diverted materials (hospital sheetrock, Hayes plastic) count as landfill
+        const steProj = document.getElementById('ste_proj').value, steDate = document.getElementById('ste_date').value, ndS = this._nonDivertedFor(steProj, steDate), mixS = {};
+        keys.forEach(k => { mixS[k] = mats[k + '_pct']; });
+        const divPct = this._divPctFromMix(mixS, steProj, steDate);
+        co2e = 0; keys.forEach(k => { if (k !== 'landfill' && GWP[k] && !ndS.has(k)) co2e += mats[k + '_tons'] * GWP[k]; });
         const updates = { ticket_number: document.getElementById('ste_num').value.trim(), ticket_date: document.getElementById('ste_date').value, project_id: document.getElementById('ste_proj').value, gross_lbs: gross, tare_lbs: tare, net_lbs: net, net_tons: netTons, diversion_pct: divPct, diverted_tons: parseFloat((netTons * divPct / 100).toFixed(4)), co2e_avoided: parseFloat(co2e.toFixed(4)), notes: document.getElementById('ste_notes').value.trim() || null, ...mats };
         const result = await this.supabase('tickets?id=eq.' + t.id, 'PATCH', updates);
         if (result === null) {
@@ -6838,6 +6845,12 @@ const DS = {
                 block:    [0, 0],
                 landfill: [22, 38]    // historical avg 31.7%
             },
+            // v7.52.0 — sheetrock phase (Ross / Robert, Dec 31): gypsum is tracked as its
+            // own line but goes to LANDFILL, never counted as diverted. Starting mix ramps
+            // gypsum from 0% on Jan 1 2027 up to 5% by Jan 31, taken out of the diverted share.
+            non_diverted: ['gypsum'],
+            non_diverted_from: '2027-01-01',  // loads before this keep how they were reported
+            gypsum_ramp: { start: '2027-01-01', full: '2027-01-31', max: 5, take_from: 'diverted' },  // take_from 'landfill' = break sheetrock out of the landfill share instead (rate unchanged)
             typical_diversion: '~76%'
         },
         'hospital': {
@@ -6852,6 +6865,12 @@ const DS = {
                 block:    [0, 0],
                 landfill: [22, 38]
             },
+            // v7.52.0 — sheetrock phase (Ross / Robert, Dec 31): gypsum is tracked as its
+            // own line but goes to LANDFILL, never counted as diverted. Starting mix ramps
+            // gypsum from 0% on Jan 1 2027 up to 5% by Jan 31, taken out of the diverted share.
+            non_diverted: ['gypsum'],
+            non_diverted_from: '2027-01-01',  // loads before this keep how they were reported
+            gypsum_ramp: { start: '2027-01-01', full: '2027-01-31', max: 5, take_from: 'diverted' },  // take_from 'landfill' = break sheetrock out of the landfill share instead (rate unchanged)
             typical_diversion: '~76%'
         },
         // Hayes: non-LEED metal recovery project (Walmart shelving)
@@ -6919,9 +6938,61 @@ const DS = {
 
     // v7.50.3 — pick the starting mix for a project config: the reviewed target split
     // when the project has one, otherwise the old per-material ranges (Hayes etc.).
-    _mixFromConfig(cfg) {
-        if (cfg && cfg.target) return this._generateTargetMix(cfg.target);
-        return this._generateRandomMix(cfg.ranges);
+    _mixFromConfig(cfg, forDate) {
+        var mix = (cfg && cfg.target) ? this._generateTargetMix(cfg.target) : this._generateRandomMix(cfg.ranges);
+        // v7.52.0 — phase-in a non-diverted gypsum share (hospital sheetrock phase)
+        var g = this._gypsumRampPct(cfg, forDate);
+        if (g > 0) {
+            var fromLf = cfg.gypsum_ramp.take_from === 'landfill';
+            var keys = Object.keys(mix).filter(function (k) { return (fromLf ? k === 'landfill' : (k !== 'landfill' && k !== 'gypsum')) && (mix[k] || 0) > 0; })
+                .sort(function (a, b) { return mix[b] - mix[a]; });
+            var left = g;
+            keys.forEach(function (k) { var take = Math.min(left, mix[k]); mix[k] -= take; left -= take; });
+            mix.gypsum = (mix.gypsum || 0) + (g - left);
+        }
+        return mix;
+    },
+
+    // v7.52.0 — gypsum % for a date: 0 before start, rising evenly to max at 'full'.
+    // forDate is 'YYYY-MM-DD' (the load's date); without one, today in Dallas.
+    _gypsumRampPct(cfg, forDate) {
+        var r = cfg && cfg.gypsum_ramp;
+        if (!r) return 0;
+        var d = String(forDate || this._todayLocal()).substring(0, 10);
+        if (d < r.start) return 0;
+        if (d >= r.full) return r.max;
+        var day = 86400000, t0 = Date.parse(r.start + 'T12:00:00Z'), t1 = Date.parse(r.full + 'T12:00:00Z'), t = Date.parse(d + 'T12:00:00Z');
+        return Math.round(r.max * (t - t0) / (t1 - t0));
+    },
+
+    // v7.52.0 — the project config for a project name (same lookup the mixes use).
+    _cfgForProjectName(name) {
+        var lc = String(name || '').toLowerCase();
+        for (var key in this._projectMaterialDefaults) { if (lc.indexOf(key) >= 0) return this._projectMaterialDefaults[key]; }
+        return null;
+    },
+    // Materials that count as landfill on this project (hospital gypsum, Hayes plastic).
+    // forDate ('YYYY-MM-DD', default today): a rule with non_diverted_from applies only to
+    // loads on/after that date, so months already reported keep their numbers.
+    _nonDivertedFor(projectIdOrName, forDate) {
+        var name = projectIdOrName;
+        var p = (this.state && this.state.projects || []).find(function (x) { return x.id === projectIdOrName; });
+        if (p) name = p.name;
+        return this._nonDivertedOfCfg(this._cfgForProjectName(name), forDate);
+    },
+    _nonDivertedOfCfg(cfg, forDate) {
+        if (!cfg || !cfg.non_diverted) return new Set();
+        var d = String(forDate || this._todayLocal()).substring(0, 10);
+        if (cfg.non_diverted_from && d < cfg.non_diverted_from) return new Set();
+        return new Set(cfg.non_diverted);
+    },
+    // Diversion % of a split: every material except landfill and the project's non-diverted ones.
+    _divPctFromMix(mix, projectIdOrName, forDate) {
+        var nd = this._nonDivertedFor(projectIdOrName, forDate), d = 0;
+        ['wood','gypsum','plastic','occ','metal','concrete','block','cardboard','drywall'].forEach(function (k) {
+            if (!nd.has(k)) d += (+mix[k] || 0);
+        });
+        return d;
     },
 
     // v7.50.3 — landfill picked in its range; the rest split in fixed proportions with a
@@ -7043,15 +7114,18 @@ const DS = {
         el.className = 'pct-total ' + (total === 100 ? 'valid' : 'invalid');
 
         // Live diversion rate
-        const landfillPct = parseInt(document.getElementById('editSlider_landfill')?.value || 0);
-        const divPct = 100 - landfillPct;
+        // v7.52.0 — live rate leaves out non-diverted materials (hospital sheetrock)
+        const pL = document.getElementById('editTktProject')?.value, dL = document.getElementById('editTktDate')?.value;
+        const ndL = this._nonDivertedFor(pL, dL), mixL = {};
+        Object.keys(M).forEach(k => { mixL[k] = parseInt(document.getElementById('editSlider_' + k)?.value || 0); });
+        const divPct = this._divPctFromMix(mixL, pL, dL);
         const netTons = parseFloat(document.getElementById('editTktTons')?.value) || 0;
         const divertedTons = (netTons * divPct / 100);
 
         // Calculate live CO2e
         let co2e = 0;
         Object.keys(M).forEach(k => {
-            if (k !== 'landfill') {
+            if (k !== 'landfill' && !ndL.has(k)) {
                 const pct = parseInt(document.getElementById('editSlider_' + k)?.value || 0);
                 co2e += (netTons * pct / 100) * M[k].gwp;
             }
@@ -7109,13 +7183,15 @@ const DS = {
             return;
         }
 
-        const landfillPct = mats.landfill_pct || 0;
-        const diversionPct = 100 - landfillPct;
+        // v7.52.0 — non-diverted materials (hospital sheetrock, Hayes plastic) count as landfill
+        const edProj = document.getElementById('editTktProject').value || null, edDate = document.getElementById('editTktDate').value, ndE = this._nonDivertedFor(edProj, edDate), mixE = {};
+        Object.keys(M).forEach(k => { mixE[k] = mats[k + '_pct'] || 0; });
+        const diversionPct = this._divPctFromMix(mixE, edProj, edDate);
         const divertedTons = +(netTons * diversionPct / 100).toFixed(4);
 
         let co2e = 0;
         Object.keys(M).forEach(k => {
-            if (k !== 'landfill') co2e += (mats[k + '_tons'] || 0) * M[k].gwp;
+            if (k !== 'landfill' && !ndE.has(k)) co2e += (mats[k + '_tons'] || 0) * M[k].gwp;
         });
         co2e = +co2e.toFixed(4);
 
@@ -7315,12 +7391,14 @@ const DS = {
         }
 
         // Calculate diversion & CO2e
-        const landfillPct = mats.landfill_pct || 0;
-        const diversionPct = 100 - landfillPct;
+        // v7.52.0 — non-diverted materials (hospital sheetrock, Hayes plastic) count as landfill
+        const mPid = this.state.currentProject && this.state.currentProject.id, mDate = (document.getElementById('manualDate') || {}).value, ndMan = this._nonDivertedFor(mPid, mDate), mixMan = {};
+        Object.keys(this.MATERIALS).forEach(k => { mixMan[k] = mats[k + '_pct'] || 0; });
+        const diversionPct = this._divPctFromMix(mixMan, mPid, mDate);
         const divertedTons = +(netTons * diversionPct / 100).toFixed(4);
         let co2e = 0;
         Object.keys(this.MATERIALS).forEach(k => {
-            if (k !== 'landfill') co2e += (mats[k + '_tons'] || 0) * this.MATERIALS[k].gwp;
+            if (k !== 'landfill' && !ndMan.has(k)) co2e += (mats[k + '_tons'] || 0) * this.MATERIALS[k].gwp;
         });
         co2e = +co2e.toFixed(4);
 
@@ -7505,7 +7583,7 @@ const DS = {
         });
     },
 
-    _getDefaultMaterials(tickets, projectName) {
+    _getDefaultMaterials(tickets, projectName, forDate) {
         var matKeys = Object.keys(this.MATERIALS);
 
         // Phase 2.7b: project-aware defaults
@@ -7522,11 +7600,11 @@ const DS = {
             }
             if (projectConfig && (projectConfig.ranges || projectConfig.target)) {
                 // Generate one realistic mix from the project's ranges
-                var mix = this._mixFromConfig(projectConfig);
+                var mix = this._mixFromConfig(projectConfig, forDate);
                 // Backfill any missing keys with 0 so downstream code is safe
                 matKeys.forEach(function(k) { if (mix[k] === undefined) mix[k] = 0; });
                 // Carry non_diverted so callers can compute diversion correctly
-                mix._non_diverted = projectConfig.non_diverted || [];
+                mix._non_diverted = Array.from(this._nonDivertedOfCfg(projectConfig, forDate));  // v7.52.0: dated
                 mix._project_config = true;  // flag so callers know this is project-specific
                 return mix;
             }
@@ -9549,7 +9627,7 @@ const DS = {
 
                                 // Phase 2.7b: pass project name so Hayes/Hospital get specific ranges
                                 var projName2 = this.state.currentProject && this.state.currentProject.name ? this.state.currentProject.name : '';
-                                var defaults2 = DS._getDefaultMaterials(tickets, projName2);
+                                var defaults2 = DS._getDefaultMaterials(tickets, projName2, tktDate2);
                                 var matData2 = {};
                                 var matKeys2 = Object.keys(DS.MATERIALS);
                                 matKeys2.forEach(function(k) {
@@ -10093,7 +10171,7 @@ const DS = {
             // Recompute material breakdown based on current project
             var projObj = this.state.projects.find(function(p) { return p.id === editedProj; }) || {};
             var projName = projObj.name || '';
-            var defaults = DS._getDefaultMaterials(this.state.tickets, projName);
+            var defaults = DS._getDefaultMaterials(this.state.tickets, projName, editedDate);  // v7.52.0: dated
             var matData = {};
             var matKeys = Object.keys(DS.MATERIALS);
             matKeys.forEach(function(k) {
@@ -10880,7 +10958,7 @@ const DS = {
                 } else if (p.action === 'new') {
                     var exists = await this.supabase('tickets?ticket_number=eq.' + encodeURIComponent(r.num) + '&select=id&limit=1');
                     if (!Array.isArray(exists) || exists.length) { done.failed.push(r.num); continue; }
-                    var mix = this._getDefaultMaterials(this.state.tickets, proj.name), nonDiv = new Set(mix._non_diverted || []), divPct = 0, co2e = 0;
+                    var mix = this._getDefaultMaterials(this.state.tickets, proj.name, r.date), nonDiv = new Set(mix._non_diverted || []), divPct = 0, co2e = 0;
                     var t = { project_id: proj.id, ticket_number: r.num, ticket_date: r.date, captured_at: this._chicagoIso(r.date, r.minutes != null ? r.minutes : 720),
                         gross_lbs: null, tare_lbs: null, net_lbs: Math.round(r.tons * 2000), net_tons: r.tons, hauler: haulerName, zone: r.zone,
                         scan_type: 'hauler_list', mix_source: 'estimated',
@@ -11087,7 +11165,12 @@ const DS = {
         var rKey=monthKey||DS._lastMonthKey(tix);
         var rate=monthKey?DS.rateText(rateExact,monthKey,rLines):DS.runText(rateExact,rKey,rLines);
         var ok=DS.rateMet(rateExact,rKey,tgt);
-        var streams=matKeys.filter(function(k){return k!=='landfill'&&mc[k]>0;}).length;
+        // v7.52.0 — e.g. hospital sheetrock goes to landfill (from Jan 2027; earlier loads were reported as recycled)
+        var ndRep_ = new Set(), ndMixed_ = {};
+        ['gypsum','plastic','wood','occ','metal','concrete','block'].forEach(function(k){
+            var on=0,off=0; tix.forEach(function(t){ if((t[k+'_pct']||0)>0){ if(DS._nonDivertedFor(proj&&proj.id,t.ticket_date).has(k)) on++; else off++; } });
+            if(on&&!off) ndRep_.add(k); else if(on&&off) ndMixed_[k]=true; });
+        var ndStr_=ndRep_;var streams=matKeys.filter(function(k){return k!=='landfill'&&!ndStr_.has(k)&&mc[k]>0;}).length;  // v7.52.0
 
         // Cumulative project-to-date
         var allTix = this._filterByLoc(this.state.tickets);  // v7.51.0: project-to-date matches the subset
@@ -11114,10 +11197,10 @@ const DS = {
 
         // Material rows
         var matRows='';
-        var matNames={wood:'Wood',gypsum:'Gypsum',plastic:'Plastic',occ:'OCC',metal:'Metal',concrete:'Concrete',block:'Block',landfill:'Landfill'};
+        var matNames={wood:'Wood',gypsum:'Sheetrock',plastic:'Plastic',occ:'OCC',metal:'Metal',concrete:'Concrete',block:'Block',landfill:'Landfill'};
         var matEm={wood:'Dalmex Pallets (REUSE/SALVAGE)',gypsum:'Gypsum Recycling / Wallboard',plastic:'American Recycling (AR)',occ:'Georgia Pacific / Smurfit Westrock / International Paper',metal:'CMC Recycling / Cyclone Recycling',concrete:'Crushing — aggregate base',block:'Crushing — fill/base',landfill:'Landfill Disposal'};
         matKeys.forEach(function(k){if(mc[k]<=0)return;
-            matRows+='<tr><td>'+matNames[k]+'</td><td class=r>'+(tons>0?(mc[k]/tons*100).toFixed(1):0)+'%</td><td class=r>'+DS.fmt(mc[k])+' T</td><td>'+matEm[k]+'</td></tr>';});
+            matRows+='<tr><td>'+matNames[k]+'</td><td class=r>'+(tons>0?(mc[k]/tons*100).toFixed(1):0)+'%</td><td class=r>'+DS.fmt(mc[k])+' T</td><td>'+(ndRep_.has(k)?'Landfill Disposal (not recycled)':ndMixed_[k]?matEm[k]+' until 12/31/2026; Landfill Disposal after':matEm[k])+'</td></tr>';});
 
         // Zone breakdown for PDF
         var zoneData={},hasZones=false;tix.forEach(function(t){var z=t.zone||'Unassigned';if(t.zone)hasZones=true;
@@ -11348,7 +11431,9 @@ const DS = {
             var wp=(t.wood_pct||0)/100, gp=(t.gypsum_pct||0)/100, pp=(t.plastic_pct||0)/100;
             var op=(t.occ_pct||0)/100, mp=(t.metal_pct||0)/100, cp=(t.concrete_pct||0)/100, bp=(t.block_pct||0)/100;
             var wt=tons*wp, gt=tons*gp, pt=tons*pp, ot=tons*op, mt=tons*mp, ct=tons*cp, bt=tons*bp;
-            var diverted = wt+gt+pt+ot+mt+ct+bt;
+            // v7.52.0 — non-diverted materials (hospital gypsum, Hayes plastic) are not diverted
+            var ndX_ = DS._nonDivertedFor(proj && proj.id, t.ticket_date);
+            var diverted = (ndX_.has('wood')?0:wt)+(ndX_.has('gypsum')?0:gt)+(ndX_.has('plastic')?0:pt)+(ndX_.has('occ')?0:ot)+(ndX_.has('metal')?0:mt)+(ndX_.has('concrete')?0:ct)+(ndX_.has('block')?0:bt);
             var divPct = tons > 0 ? diverted/tons : 0;
 
             sumGross+=gross; sumTare+=tare; sumNet+=net; sumTons+=tons; sumDiverted+=diverted;
@@ -11575,7 +11660,8 @@ const DS = {
                 var wgh=g>0&&ta>0; if(!wgh){unw++;g=0;ta=0;}
                 var wp=(t.wood_pct||0)/100,gp=(t.gypsum_pct||0)/100,pp=(t.plastic_pct||0)/100,op=(t.occ_pct||0)/100,mp=(t.metal_pct||0)/100,cp=(t.concrete_pct||0)/100,bp=(t.block_pct||0)/100;
                 var wt=tn*wp,gt=tn*gp,pt=tn*pp,ot=tn*op,mt=tn*mp,ct=tn*cp,bt=tn*bp;
-                var dv=wt+gt+pt+ot+mt+ct+bt;
+                var ndM_=DS._nonDivertedFor(t.project_id,t.ticket_date);  // v7.52.0 — hospital sheetrock is landfill
+                var dv=(ndM_.has('wood')?0:wt)+(ndM_.has('gypsum')?0:gt)+(ndM_.has('plastic')?0:pt)+(ndM_.has('occ')?0:ot)+(ndM_.has('metal')?0:mt)+(ndM_.has('concrete')?0:ct)+(ndM_.has('block')?0:bt);
                 sG+=g;sT+=ta;sTn+=tn;sD+=dv;
                 var df=t.ticket_date||'';if(df.indexOf('-')>0){var dp2=df.split('-');df=parseInt(dp2[1])+'/'+parseInt(dp2[2])+'/'+dp2[0];}
                 d.push([df,(t.ticket_number == null ? '' : String(t.ticket_number)),t.zone||'',wgh?g:'',wgh?g/2000:'',wgh?ta:'',wgh?ta/2000:'',Math.round(tn*2000),tn,
@@ -12251,10 +12337,7 @@ const DS = {
         // project's non-diverted streams (e.g. Hayes plastic).
         var proj = this.state.projects.find(function(p){ return p.id === t.project_id; });
         var projectName = (proj && proj.name ? proj.name : '').toLowerCase();
-        var nonDiverted = new Set();
-        for (var key in this._projectMaterialDefaults) {
-            if (projectName.indexOf(key) >= 0) { (this._projectMaterialDefaults[key].non_diverted||[]).forEach(function(m){nonDiverted.add(m);}); break; }
-        }
+        var nonDiverted = this._nonDivertedFor(t.project_id, t.ticket_date);  // v7.52.0: dated rule
         var netTons = parseFloat(t.net_tons) || 0;
         var divPct = 0;
         Object.keys(this.MATERIALS).forEach(function(k) {
@@ -13131,7 +13214,7 @@ const DS = {
             // Phase 2.7b: project-aware defaults — look up project name from current state
             var projForDefaults = (this.state.projects || []).find(function(p) { return p.id === q0.project_id; });
             var projNameForDefaults = projForDefaults ? projForDefaults.name : '';
-            var defaults = DS._getDefaultMaterials(projectTickets, projNameForDefaults);
+            var defaults = DS._getDefaultMaterials(projectTickets, projNameForDefaults, tktDate);  // v7.52.0: dated
             var matKeys = Object.keys(DS.MATERIALS);
             // Phase 2.7b: honor non_diverted list (e.g. plastic at Hayes)
             var nonDivertedB = new Set(defaults._non_diverted || []);
@@ -13283,7 +13366,9 @@ const DS = {
                             var tEl = document.getElementById('mt_tare_'+ai);
                             if (gEl && tEl) tkTons = (parseInt(gEl.value||0) - parseInt(tEl.value||0)) / 2000;
                         }
-                        var divPct = 100 - (mats.landfill||0);
+                        // v7.52.0 — non-diverted materials (hospital gypsum, Hayes plastic) count as landfill
+                        var aiTk_ = (projectTickets || []).find(function (x) { return x.id === aiInfo.id; }) || {};
+                        var divPct = DS._divPctFromMix(mats, aiTk_.project_id || (q0 && q0.project_id), aiTk_.ticket_date);
                         var matPatch = {
                             wood_pct: mats.wood||0, gypsum_pct: mats.gypsum||0,
                             plastic_pct: mats.plastic||0, occ_pct: mats.occ||0,
@@ -13291,7 +13376,7 @@ const DS = {
                             block_pct: mats.block||0, landfill_pct: mats.landfill||0,
                             diversion_pct: divPct,
                             diverted_tons: +(tkTons * divPct / 100).toFixed(4),
-                            landfill_tons: +(tkTons * (mats.landfill||0) / 100).toFixed(4),
+                            landfill_tons: +(tkTons * (100 - divPct) / 100).toFixed(4),
                             ai_classified: true
                         };
                         // v7.50.4 — keep the per-material tons in step with the new percentages
@@ -13897,8 +13982,8 @@ const DS = {
                 // Update ticket with AI material percentages and photo
                 var imgs = Array.isArray(ticket.debris_images) ? ticket.debris_images.slice() : [];
                 imgs.push(q.photo_url);
-                var divertPct = (analysis.wood||0) + (analysis.gypsum||0) + (analysis.plastic||0) +
-                    (analysis.occ||0) + (analysis.metal||0) + (analysis.concrete||0) + (analysis.block||0);
+                // v7.52.0 — non-diverted materials (hospital gypsum, Hayes plastic) count as landfill
+                var divertPct = DS._divPctFromMix(analysis, ticket.project_id, ticket.ticket_date);
                 var tons = parseFloat(ticket.net_tons) || 0;
                 var divertedTons = tons * divertPct / 100;
 
@@ -14320,7 +14405,8 @@ const DS = {
                         // Only auto-apply if confidence >= 60%
                         if (conf >= 60) {
                             var tons = parseFloat(t.net_tons) || 0;
-                            var divPct = 100 - (mats.landfill || 0);
+                            // v7.52.0 — non-diverted materials count as landfill
+                            var divPct = DS._divPctFromMix(mats, t.project_id, t.ticket_date);
                             var matPatch = {
                                 wood_pct: mats.wood || 0, gypsum_pct: mats.gypsum || 0,
                                 plastic_pct: mats.plastic || 0, occ_pct: mats.occ || 0,
@@ -14328,7 +14414,7 @@ const DS = {
                                 block_pct: mats.block || 0, landfill_pct: mats.landfill || 0,
                                 diversion_pct: divPct,
                                 diverted_tons: +(tons * divPct / 100).toFixed(4),
-                                landfill_tons: +(tons * (mats.landfill || 0) / 100).toFixed(4),
+                                landfill_tons: +(tons * (100 - divPct) / 100).toFixed(4),
                                 ai_notes: (mats.notes || '') + ' (conf: ' + conf + '%, time-matched)'
                             };
 

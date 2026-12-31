@@ -659,7 +659,7 @@ input[type=date].fi{min-height:42px;min-width:0;max-width:100%}
 <script>
 var SB='https://cyvvlngtojagfoaitoog.supabase.co';
 var SK='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImN5dnZsbmd0b2phZ2ZvYWl0b29nIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjkyODk4OTAsImV4cCI6MjA4NDg2NTg5MH0.CltpTET2wFfl5kaHFOGmUS8tR8bRFCjbtWDdVrC5r0g';
-var MT={wood:{n:'Wood',i:'',c:'var(--warning)',em:'Dalmex Pallets (REUSE/SALVAGE)',v5:'200% credit',tier:'Reuse (#2)',doc:'Internal transfer records'},gypsum:{n:'Gypsum',i:'',c:'#7c3aed',em:'Gypsum Recycling / Wallboard',v5:'Standard',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},plastic:{n:'Plastic',i:'',c:'#0891b2',em:'American Recycling (AR)',v5:'200% credit',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},occ:{n:'OCC',i:'',c:'#b45309',em:'Georgia Pacific / Smurfit Westrock / International Paper',v5:'200% credit',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},metal:{n:'Metal',i:'',c:'#475569',em:'CMC Recycling / Cyclone Recycling',v5:'200% credit',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},concrete:{n:'Concrete',i:'',c:'#6b7280',em:'Crushing — aggregate base',v5:'Standard',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},block:{n:'Block',i:'',c:'#374151',em:'Crushing — fill/base',v5:'Standard',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},landfill:{n:'Landfill',i:'',c:'var(--danger)',em:'Landfill Disposal',v5:'N/A',tier:'Disposal',doc:'Scale ticket'}};
+var MT={wood:{n:'Wood',i:'',c:'var(--warning)',em:'Dalmex Pallets (REUSE/SALVAGE)',v5:'200% credit',tier:'Reuse (#2)',doc:'Internal transfer records'},gypsum:{n:'Sheetrock',i:'',c:'#7c3aed',em:'Gypsum Recycling / Wallboard',v5:'Standard',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},plastic:{n:'Plastic',i:'',c:'#0891b2',em:'American Recycling (AR)',v5:'200% credit',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},occ:{n:'OCC',i:'',c:'#b45309',em:'Georgia Pacific / Smurfit Westrock / International Paper',v5:'200% credit',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},metal:{n:'Metal',i:'',c:'#475569',em:'CMC Recycling / Cyclone Recycling',v5:'200% credit',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},concrete:{n:'Concrete',i:'',c:'#6b7280',em:'Crushing — aggregate base',v5:'Standard',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},block:{n:'Block',i:'',c:'#374151',em:'Crushing — fill/base',v5:'Standard',tier:'Recycling (#3)',doc:'BOL + Weight Ticket'},landfill:{n:'Landfill',i:'',c:'var(--danger)',em:'Landfill Disposal',v5:'N/A',tier:'Disposal',doc:'Scale ticket'}};
 var DX={
 facility:'Dalmex Recycling LLC',addr:'2828 Nagle St, Dallas, TX 75220',phone:'(214) 352-2000',
 tceq:{auth:'TXR05GW18',gp:'TXR050000',type:'TPDES Stormwater Multi-Sector General Permit',sector:'N',sic:'5093',
@@ -689,7 +689,19 @@ formula:'INBOUND WEIGHT - LANDFILL WEIGHT = DIVERTED WEIGHT'
 var P={
 // STANDING RULE: bump VERSION and set BUILD to the deploy date on every
 // change that ships. Rendered in the nav so anyone can see the build.
-VERSION:'2.10.0', BUILD:'2026-11-08',
+VERSION:'2.11.0', BUILD:'2026-12-31',
+
+// v2.11.0 — sheetrock phase (Ross / Robert, Dec 31 2026). On Children's Hospital,
+// sheetrock (gypsum) goes to LANDFILL for loads on/after Jan 1 2027. Mirrors the admin
+// app's non_diverted / non_diverted_from. Loads before that keep how they were reported.
+ND_RULES:[{match:'hospital',mats:['gypsum'],from:'2027-01-01'},{match:'hayes',mats:['plastic']}],
+_ndHas(proj,k,date){var n=String(proj&&proj.name||'').toLowerCase(),d=String(date||'').substring(0,10);
+  return P.ND_RULES.some(function(r){return n.indexOf(r.match)>=0&&r.mats.indexOf(k)>=0&&(!r.from||!d||d>=r.from);});},
+// Where a material went, for this report's loads: landfill when every load carrying it is under the rule.
+_emFor(k,proj,tix){var m=MT[k]||{};if(k==='landfill')return 'Landfill Disposal';var on=0,off=0;
+  (tix||[]).forEach(function(t){if((+t[k+'_pct']||0)>0){if(P._ndHas(proj,k,t.ticket_date))on++;else off++;}});
+  if(on&&!off)return 'Landfill Disposal (not recycled)';if(on&&off)return (m.em||'—')+' until 12/31/2026; Landfill Disposal after';return m.em||'—';},
+
 
 // v2.8.2 — MONTHS ALREADY REPORTED DO NOT CHANGE. Robert, Sep 19 2026:
 // "Do not change any previous percentages that we have already reported
@@ -2129,7 +2141,7 @@ var ok=P.rateVal(rateX,key)>=tgt;
 var nonLeed=(ver==='none'||proj.leed_target===0),INK='#18181b';
 // Build dynamic material columns from MT
 var matKeys=Object.keys(MT);
-var streams=matKeys.filter(function(k){return k!=='landfill'&&mc[k]>0;}).length;
+var streams=matKeys.filter(function(k){return k!=='landfill'&&mc[k]>0&&P._emFor(k,proj,tix).indexOf('Landfill')!==0;}).length;  // v2.11.0
 // Ticket rows with Gross/Tare and ALL materials (Driver column added Phase 2.7b)
 var rows='';tix.forEach(function(t){var dp=t.diversion_pct||0;var df=t.ticket_date||'';if(df.indexOf('-')>0){var d=df.split('-');df=parseInt(d[1])+'/'+parseInt(d[2])+'/'+d[0];}
 var g=+(t.gross_lbs)||0,ta=+(t.tare_lbs)||0;
@@ -2141,7 +2153,7 @@ r+='<td class=r style="font-weight:bold;color:'+(nonLeed?INK:dp>=75?'var(--succe
 rows+=r;});
 // Material rows
 var matRows='';Object.keys(MT).forEach(function(k){if(mc[k]<=0)return;
-matRows+='<tr><td>'+MT[k].i+' '+MT[k].n+'</td><td class=r>'+(tons>0?(mc[k]/tons*100).toFixed(1):0)+'%</td><td class=r>'+P.f(mc[k])+' T</td><td>'+MT[k].em+'</td></tr>';});
+matRows+='<tr><td>'+MT[k].i+' '+MT[k].n+'</td><td class=r>'+(tons>0?(mc[k]/tons*100).toFixed(1):0)+'%</td><td class=r>'+P.f(mc[k])+' T</td><td>'+P._emFor(k,proj,tix)+'</td></tr>';});
 // Zone breakdown for PDF
 var zoneData={},hasZones=false;tix.forEach(function(t){var z=t.zone||'Unassigned';if(t.zone)hasZones=true;
 if(!zoneData[z])zoneData[z]={count:0,tons:0,div:0,lf:0};zoneData[z].count++;
@@ -2451,7 +2463,7 @@ var sG=0,sT=0,sN=0,sTn=0,sDv=0,unw=0;
 // so it agrees with Tons; gross/tare totals blank when any load has no weights.
 tix.forEach(function(t,i){var g=+(t.gross_lbs)||0,ta=+(t.tare_lbs)||0,tn=+(t.net_tons)||0;var wgh=g>0&&ta>0;if(!wgh){unw++;g=0;ta=0;}
 var wp=(t.wood_pct||0)/100,gp=(t.gypsum_pct||0)/100,pp=(t.plastic_pct||0)/100,op=(t.occ_pct||0)/100,mp=(t.metal_pct||0)/100,cp=(t.concrete_pct||0)/100,bp=(t.block_pct||0)/100;
-var wt=tn*wp,gt=tn*gp,pt=tn*pp,ot=tn*op,mt=tn*mp,ct=tn*cp,bt=tn*bp,dv=wt+gt+pt+ot+mt+ct+bt;var dvp=tn>0?dv/tn:0;
+var wt=tn*wp,gt=tn*gp,pt=tn*pp,ot=tn*op,mt=tn*mp,ct=tn*cp,bt=tn*bp,nd=function(k,v){return P._ndHas(proj,k,t.ticket_date)?0:v;},dv=nd('wood',wt)+nd('gypsum',gt)+nd('plastic',pt)+nd('occ',ot)+nd('metal',mt)+nd('concrete',ct)+nd('block',bt);  // v2.11.0var dvp=tn>0?dv/tn:0;
 sG+=g;sT+=ta;sN+=Math.round(tn*2000);sTn+=tn;sDv+=dv;
 var df=t.ticket_date||'';if(df.indexOf('-')>0){var d=df.split('-');df=parseInt(d[1])+'/'+parseInt(d[2])+'/'+d[0];}
 var r=ws.addRow([df,(t.ticket_number==null?'':String(t.ticket_number)),t.driver_name||'',t.zone||'',wgh?g:null,wgh?g/2000:null,wgh?ta:null,wgh?ta/2000:null,Math.round(tn*2000),tn,dvp,dv,wp,wt,gp,gt,pp,pt,op,ot,mp,mt,cp,ct,bp,bt]);  // v2.9.1: number kept as text (02915 stays 02915); Photo column removed
@@ -2664,11 +2676,11 @@ if(!w){P.toast('Allow popups to export PDF');return;}
 var G='#1E7A47',RD='#B3341A',GR='#5E5D59',LT='#F0EEE6';
 var esc=P.esc;
 var landfillT=matTons.landfill||0;
-var streams=Object.keys(matTons).filter(function(k){return k!=='landfill'&&matTons[k]>0;}).length;
+var streams=Object.keys(matTons).filter(function(k){return k!=='landfill'&&matTons[k]>0&&P._emFor(k,proj,tix).indexOf('Landfill')!==0;}).length;  // v2.11.0
 var matRows=Object.keys(matTons).filter(function(k){return matTons[k]>0;})
   .map(function(k){var pct=totalTons>0?(matTons[k]/totalTons*100):0;var m=MT[k]||{};
     var nm=k==='landfill'?'Landfill':(m.n||k.charAt(0).toUpperCase()+k.slice(1));
-    var em=k==='landfill'?'Landfill Disposal':(m.em||'—');
+    var em=P._emFor(k,proj,tix);  // v2.11.0 — hospital sheetrock shows as landfill
     return '<tr><td>'+nm+'</td><td class="r">'+pct.toFixed(1)+'%</td><td class="r">'+matTons[k].toFixed(2)+' T</td><td style="color:'+GR+'">'+esc(em)+'</td></tr>';}).join('');
 var hRows=topH.map(function(h){return '<tr><td>'+esc(h.name)+'</td><td class="r">'+h.tons.toFixed(2)+' T</td></tr>';}).join('');
 var dRows=topD.map(function(d){return '<tr><td>'+esc(d.name)+'</td><td class="r">'+d.tons.toFixed(2)+' T</td></tr>';}).join('');
